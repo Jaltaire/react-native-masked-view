@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.ByteBuffer;
 import org.junit.Test;
 
 public class OpaqueRowsTest {
@@ -69,9 +70,9 @@ public class OpaqueRowsTest {
   }
 
   @Test
-  public void eachRowIsAskedOnce() {
-    final int[] asked = new int[4];
-    OpaqueRows.longestRun(4, new OpaqueRows.RowSource() {
+  public void eachRowIsAskedAtMostOnce() {
+    final int[] asked = new int[6];
+    OpaqueRows.longestRun(6, new OpaqueRows.RowSource() {
       @Override
       public boolean isOpaque(int row) {
         asked[row]++;
@@ -79,8 +80,43 @@ public class OpaqueRowsTest {
       }
     });
     for (int count : asked) {
-      assertEquals(1, count);
+      assertTrue(count <= 1);
     }
+  }
+
+  @Test
+  public void rowsThatCannotBeatTheLongestRunAreNotRead() {
+    final int[] asked = new int[6];
+    OpaqueRows rows = OpaqueRows.longestRun(6, new OpaqueRows.RowSource() {
+      @Override
+      public boolean isOpaque(int row) {
+        asked[row]++;
+        return row < 4;
+      }
+    });
+    assertRows(rows, 0, 4);
+    assertEquals(1, asked[4]);
+    assertEquals(0, asked[5]);
+  }
+
+  @Test
+  public void aLaterRunThatCouldStillWinIsRead() {
+    assertRows(OpaqueRows.longestRun(7, rows(true, false, false, true, true, true, false)), 3, 6);
+  }
+
+  @Test
+  public void aLaterRunThatCouldOnlyTieIsNotRead() {
+    final int[] asked = new int[5];
+    OpaqueRows rows = OpaqueRows.longestRun(5, new OpaqueRows.RowSource() {
+      @Override
+      public boolean isOpaque(int row) {
+        asked[row]++;
+        return row != 2;
+      }
+    });
+    assertRows(rows, 0, 2);
+    assertEquals(0, asked[3]);
+    assertEquals(0, asked[4]);
   }
 
   @Test
@@ -113,28 +149,128 @@ public class OpaqueRowsTest {
     assertSame(OpaqueRows.NONE, OpaqueRows.NONE.clampTo(5));
   }
 
+  private static ByteBuffer alpha(int... values) {
+    ByteBuffer buffer = ByteBuffer.allocate(values.length);
+    for (int value : values) {
+      buffer.put((byte) value);
+    }
+    return buffer;
+  }
+
+  private static int[] filled(int count, int value) {
+    int[] values = new int[count];
+    java.util.Arrays.fill(values, value);
+    return values;
+  }
+
+  private static boolean isOpaque(ByteBuffer alpha, int offset, int width) {
+    return OpaqueRows.isOpaque(OpaqueRows.words(null, alpha), alpha, offset, width);
+  }
+
+  @Test
+  public void wordsHoldEveryWholeGroupOfEightBytes() {
+    assertEquals(2, OpaqueRows.words(null, alpha(filled(19, 0xFF))).length);
+    assertEquals(-1L, OpaqueRows.words(null, alpha(filled(16, 0xFF)))[1]);
+  }
+
+  @Test
+  public void wordsLongEnoughAreReused() {
+    long[] words = OpaqueRows.words(null, alpha(filled(16, 0xFF)));
+    assertSame(words, OpaqueRows.words(words, alpha(filled(16, 0x00))));
+    assertEquals(0L, words[0]);
+  }
+
+  @Test
+  public void wordsTooShortAreReplaced() {
+    long[] words = OpaqueRows.words(null, alpha(filled(8, 0xFF)));
+    assertEquals(3, OpaqueRows.words(words, alpha(filled(24, 0xFF))).length);
+  }
+
+  @Test
+  public void wordsAreReadFromTheWholeBufferWhereverItsPositionIs() {
+    ByteBuffer bytes = alpha(filled(16, 0xFF));
+    bytes.position(9);
+    assertEquals(-1L, OpaqueRows.words(null, bytes)[0]);
+    assertEquals(9, bytes.position());
+  }
+
+  @Test
+  public void aRowStartingInsideAWordIsReadByteByByteUntilTheWordEnds() {
+    int[] values = filled(24, 0xFF);
+    values[2] = 0x00;
+    ByteBuffer buffer = alpha(values);
+    assertTrue(isOpaque(buffer, 3, 13));
+    assertFalse(isOpaque(buffer, 1, 13));
+  }
+
+  @Test
+  public void aTranslucentPixelBeforeTheFirstWholeWordIsFound() {
+    int[] values = filled(24, 0xFF);
+    values[6] = 0xFE;
+    assertFalse(isOpaque(alpha(values), 5, 12));
+  }
+
+  @Test
+  public void aTranslucentPixelAfterTheLastWholeWordIsFound() {
+    int[] values = filled(24, 0xFF);
+    values[18] = 0xFE;
+    assertFalse(isOpaque(alpha(values), 5, 14));
+    assertTrue(isOpaque(alpha(values), 5, 13));
+  }
+
   @Test
   public void aRowOfFullAlphaIsOpaque() {
-    assertTrue(OpaqueRows.isOpaque(new int[] {0xFF000000, 0xFFFFFFFF, 0xFF123456}, 3));
+    assertTrue(isOpaque(alpha(filled(19, 0xFF)), 0, 19));
   }
 
   @Test
   public void aRowWithOneTranslucentPixelIsNotOpaque() {
-    assertFalse(OpaqueRows.isOpaque(new int[] {0xFF000000, 0xFE000000, 0xFF000000}, 3));
+    int[] values = filled(16, 0xFF);
+    values[5] = 0xFE;
+    assertFalse(isOpaque(alpha(values), 0, 16));
+  }
+
+  @Test
+  public void aRowWithATranslucentLastPixelIsNotOpaque() {
+    int[] values = filled(19, 0xFF);
+    values[18] = 0xFE;
+    assertFalse(isOpaque(alpha(values), 0, 19));
   }
 
   @Test
   public void aRowWithATransparentPixelIsNotOpaque() {
-    assertFalse(OpaqueRows.isOpaque(new int[] {0x00FFFFFF, 0xFF000000}, 2));
+    int[] values = filled(9, 0xFF);
+    values[0] = 0x00;
+    assertFalse(isOpaque(alpha(values), 0, 9));
   }
 
   @Test
   public void onlyThePixelsWithinTheWidthAreRead() {
-    assertTrue(OpaqueRows.isOpaque(new int[] {0xFF000000, 0xFF000000, 0x00000000}, 2));
+    assertTrue(isOpaque(alpha(0xFF, 0xFF, 0x00), 0, 2));
+  }
+
+  @Test
+  public void aRowIsReadFromItsOffset() {
+    int[] values = filled(20, 0xFF);
+    values[3] = 0x00;
+    ByteBuffer buffer = alpha(values);
+    assertFalse(isOpaque(buffer, 0, 10));
+    assertTrue(isOpaque(buffer, 10, 10));
+  }
+
+  @Test
+  public void rowsCanBeReadInAnyOrderFromOneBuffer() {
+    int[] values = filled(24, 0xFF);
+    values[1] = 0x00;
+    ByteBuffer buffer = alpha(values);
+    long[] words = OpaqueRows.words(null, buffer);
+    assertTrue(OpaqueRows.isOpaque(words, buffer, 16, 8));
+    assertFalse(OpaqueRows.isOpaque(words, buffer, 0, 8));
+    assertTrue(OpaqueRows.isOpaque(words, buffer, 8, 8));
   }
 
   @Test
   public void aRowWithNoPixelsIsNotOpaque() {
-    assertFalse(OpaqueRows.isOpaque(new int[0], 0));
+    assertFalse(isOpaque(alpha(), 0, 0));
   }
 }

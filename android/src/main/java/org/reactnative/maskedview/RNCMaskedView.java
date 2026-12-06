@@ -10,6 +10,8 @@ import android.view.View;
 
 import com.facebook.react.views.view.ReactViewGroup;
 
+import java.nio.ByteBuffer;
+
 public class RNCMaskedView extends ReactViewGroup {
   private static final String TAG = "RNCMaskedView";
 
@@ -19,12 +21,17 @@ public class RNCMaskedView extends ReactViewGroup {
   private PorterDuffXfermode mPorterDuffXferMode;
   private int mRenderingMode = View.LAYER_TYPE_HARDWARE;
   private OpaqueRows mOpaqueRows = OpaqueRows.NONE;
+  private Bitmap mMaskAlpha = null;
+  private ByteBuffer mMaskAlphaPixels = null;
+  private long[] mMaskAlphaWords = null;
+  private final Paint mAlphaCopyPaint = new Paint();
 
   public RNCMaskedView(Context context) {
     super(context);
 
     mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     mPorterDuffXferMode = new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
+    mAlphaCopyPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
   }
 
   @Override
@@ -122,17 +129,30 @@ public class RNCMaskedView extends ReactViewGroup {
     }
   }
 
-  private static OpaqueRows findOpaqueRows(final Bitmap mask) {
+  private OpaqueRows findOpaqueRows(Bitmap mask) {
     if (mask == null) {
       return OpaqueRows.NONE;
     }
     final int width = mask.getWidth();
-    final int[] pixels = new int[width];
-    return OpaqueRows.longestRun(mask.getHeight(), new OpaqueRows.RowSource() {
+    int height = mask.getHeight();
+    if (mMaskAlpha == null || mMaskAlpha.getWidth() != width || mMaskAlpha.getHeight() != height) {
+      if (mMaskAlpha != null) {
+        mMaskAlpha.recycle();
+      }
+      mMaskAlpha = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+      mMaskAlphaPixels = ByteBuffer.allocateDirect(mMaskAlpha.getByteCount());
+    }
+    new Canvas(mMaskAlpha).drawBitmap(mask, 0, 0, mAlphaCopyPaint);
+    mMaskAlphaPixels.clear();
+    mMaskAlpha.copyPixelsToBuffer(mMaskAlphaPixels);
+    mMaskAlphaWords = OpaqueRows.words(mMaskAlphaWords, mMaskAlphaPixels);
+    final long[] words = mMaskAlphaWords;
+    final ByteBuffer pixels = mMaskAlphaPixels;
+    final int rowBytes = mMaskAlpha.getRowBytes();
+    return OpaqueRows.longestRun(height, new OpaqueRows.RowSource() {
       @Override
       public boolean isOpaque(int row) {
-        mask.getPixels(pixels, 0, width, 0, row, width, 1);
-        return OpaqueRows.isOpaque(pixels, width);
+        return OpaqueRows.isOpaque(words, pixels, row * rowBytes, width);
       }
     });
   }
