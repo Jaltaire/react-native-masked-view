@@ -78,4 +78,5 @@ repositories {
 
 dependencies {
   implementation 'com.facebook.react:react-native:+'
+  testImplementation 'junit:junit:4.13.2'
 }

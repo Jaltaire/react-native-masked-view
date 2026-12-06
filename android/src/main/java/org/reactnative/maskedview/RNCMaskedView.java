@@ -18,6 +18,7 @@ public class RNCMaskedView extends ReactViewGroup {
   private Paint mPaint;
   private PorterDuffXfermode mPorterDuffXferMode;
   private int mRenderingMode = View.LAYER_TYPE_HARDWARE;
+  private OpaqueRows mOpaqueRows = OpaqueRows.NONE;
 
   public RNCMaskedView(Context context) {
     super(context);
@@ -28,8 +29,6 @@ public class RNCMaskedView extends ReactViewGroup {
 
   @Override
   protected void dispatchDraw(Canvas canvas) {
-    super.dispatchDraw(canvas);
-
     if (mBitmapMaskInvalidated) {
       // redraw mask element to support animated elements
       updateBitmapMask();
@@ -37,13 +36,46 @@ public class RNCMaskedView extends ReactViewGroup {
       mBitmapMaskInvalidated = false;
     }
 
+    OpaqueRows opaqueRows = mOpaqueRows.clampTo(getHeight());
+    if (mBitmapMask != null && mRenderingMode == View.LAYER_TYPE_HARDWARE && !opaqueRows.isEmpty()) {
+      setLayerType(View.LAYER_TYPE_NONE, null);
+      drawMaskedRows(canvas, 0, opaqueRows.top);
+      drawRows(canvas, opaqueRows.top, opaqueRows.bottom);
+      drawMaskedRows(canvas, opaqueRows.bottom, getHeight());
+      return;
+    }
+
+    super.dispatchDraw(canvas);
+
     // draw the mask
     if (mBitmapMask != null) {
       setLayerType(mRenderingMode, mPaint);
-      mPaint.setXfermode(mPorterDuffXferMode);
-      canvas.drawBitmap(mBitmapMask, 0, 0, mPaint);
-      mPaint.setXfermode(null);
+      drawMask(canvas);
     }
+  }
+
+  private void drawRows(Canvas canvas, int top, int bottom) {
+    int saveCount = canvas.save();
+    canvas.clipRect(0, top, getWidth(), bottom);
+    super.dispatchDraw(canvas);
+    canvas.restoreToCount(saveCount);
+  }
+
+  private void drawMaskedRows(Canvas canvas, int top, int bottom) {
+    if (bottom <= top) {
+      return;
+    }
+    int saveCount = canvas.saveLayer(0, top, getWidth(), bottom, null);
+    canvas.clipRect(0, top, getWidth(), bottom);
+    super.dispatchDraw(canvas);
+    drawMask(canvas);
+    canvas.restoreToCount(saveCount);
+  }
+
+  private void drawMask(Canvas canvas) {
+    mPaint.setXfermode(mPorterDuffXferMode);
+    canvas.drawBitmap(mBitmapMask, 0, 0, mPaint);
+    mPaint.setXfermode(null);
   }
 
   @Override
@@ -86,7 +118,23 @@ public class RNCMaskedView extends ReactViewGroup {
       }
       this.mBitmapMask = getBitmapFromView(maskView);
       maskView.setVisibility(View.INVISIBLE);
+      mOpaqueRows = findOpaqueRows(this.mBitmapMask);
     }
+  }
+
+  private static OpaqueRows findOpaqueRows(final Bitmap mask) {
+    if (mask == null) {
+      return OpaqueRows.NONE;
+    }
+    final int width = mask.getWidth();
+    final int[] pixels = new int[width];
+    return OpaqueRows.longestRun(mask.getHeight(), new OpaqueRows.RowSource() {
+      @Override
+      public boolean isOpaque(int row) {
+        mask.getPixels(pixels, 0, width, 0, row, width, 1);
+        return OpaqueRows.isOpaque(pixels, width);
+      }
+    });
   }
 
   public static Bitmap getBitmapFromView(final View view) {
