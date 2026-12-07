@@ -3,6 +3,7 @@ package org.reactnative.maskedview;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
@@ -21,17 +22,14 @@ public class RNCMaskedView extends ReactViewGroup {
   private PorterDuffXfermode mPorterDuffXferMode;
   private int mRenderingMode = View.LAYER_TYPE_HARDWARE;
   private OpaqueRows mOpaqueRows = OpaqueRows.NONE;
-  private Bitmap mMaskAlpha = null;
   private ByteBuffer mMaskAlphaPixels = null;
   private long[] mMaskAlphaWords = null;
-  private final Paint mAlphaCopyPaint = new Paint();
 
   public RNCMaskedView(Context context) {
     super(context);
 
     mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     mPorterDuffXferMode = new PorterDuffXfermode(PorterDuff.Mode.DST_IN);
-    mAlphaCopyPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
   }
 
   @Override
@@ -120,10 +118,7 @@ public class RNCMaskedView extends ReactViewGroup {
     View maskView = getChildAt(0);
     if (maskView != null) {
       maskView.setVisibility(View.VISIBLE);
-      if (this.mBitmapMask != null) {
-        this.mBitmapMask.recycle();
-      }
-      this.mBitmapMask = getBitmapFromView(maskView);
+      this.mBitmapMask = drawMaskView(maskView, this.mBitmapMask);
       maskView.setVisibility(View.INVISIBLE);
       mOpaqueRows = findOpaqueRows(this.mBitmapMask);
     }
@@ -135,26 +130,49 @@ public class RNCMaskedView extends ReactViewGroup {
     }
     final int width = mask.getWidth();
     int height = mask.getHeight();
-    if (mMaskAlpha == null || mMaskAlpha.getWidth() != width || mMaskAlpha.getHeight() != height) {
-      if (mMaskAlpha != null) {
-        mMaskAlpha.recycle();
-      }
-      mMaskAlpha = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
-      mMaskAlphaPixels = ByteBuffer.allocateDirect(mMaskAlpha.getByteCount());
+    if (mMaskAlphaPixels == null || mMaskAlphaPixels.capacity() != mask.getByteCount()) {
+      mMaskAlphaPixels = ByteBuffer.allocateDirect(mask.getByteCount());
     }
-    new Canvas(mMaskAlpha).drawBitmap(mask, 0, 0, mAlphaCopyPaint);
     mMaskAlphaPixels.clear();
-    mMaskAlpha.copyPixelsToBuffer(mMaskAlphaPixels);
+    mask.copyPixelsToBuffer(mMaskAlphaPixels);
     mMaskAlphaWords = OpaqueRows.words(mMaskAlphaWords, mMaskAlphaPixels);
     final long[] words = mMaskAlphaWords;
     final ByteBuffer pixels = mMaskAlphaPixels;
-    final int rowBytes = mMaskAlpha.getRowBytes();
+    final int rowBytes = mask.getRowBytes();
     return OpaqueRows.longestRun(height, new OpaqueRows.RowSource() {
       @Override
       public boolean isOpaque(int row) {
         return OpaqueRows.isOpaque(words, pixels, row * rowBytes, width);
       }
     });
+  }
+
+  static Bitmap drawMaskView(View view, Bitmap reusable) {
+    view.layout(0, 0, view.getMeasuredWidth(), view.getMeasuredHeight());
+
+    final int width = view.getMeasuredWidth();
+    final int height = view.getMeasuredHeight();
+    if (width <= 0 || height <= 0) {
+      if (reusable != null) {
+        reusable.recycle();
+      }
+      return null;
+    }
+
+    final Bitmap bitmap;
+    if (reusable != null && reusable.getWidth() == width && reusable.getHeight() == height) {
+      bitmap = reusable;
+      bitmap.eraseColor(Color.TRANSPARENT);
+    } else {
+      if (reusable != null) {
+        reusable.recycle();
+      }
+      bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+    }
+
+    view.draw(new Canvas(bitmap));
+
+    return bitmap;
   }
 
   public static Bitmap getBitmapFromView(final View view) {
